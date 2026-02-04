@@ -53,7 +53,7 @@ export function useWalletData() {
   const [error, setError] = useState<string | null>(null)
 
   // Загрузить токены для адреса кошелька
-  const loadTokens = useCallback(async (address: string) => {
+  const loadTokens = useCallback(async (_address: string) => {
     setLoading(true)
     setError(null)
     setTokens([])

@@ -1,9 +1,20 @@
-import { useEffect } from 'react'
+import { useState, useEffect } from 'react'
 import { useTonConnectUI } from '@tonconnect/ui-react'
 import { useWalletData } from './useWalletData'
+import { ReferralStats } from './components/ReferralStats'
+import {
+  getReferralCodeFromUrl,
+  saveReferrer,
+  getReferrer,
+  addReferralEarnings,
+  incrementReferralCount,
+  calculateServiceFee,
+  calculateReferralBonus,
+} from './utils/referral'
 import './App.css'
+import { isTelegramEnv, closeTelegramApp } from './telegram'
 
-// ─── Функция: сокращаем адрес кошелёка для отображения ───
+// ─── Функция: сокращаем адрес кошелька для отображения ───
 function shortenAddress(address: string): string {
   if (!address) return ''
   return address.slice(0, 6) + '...' + address.slice(-4)
@@ -13,8 +24,20 @@ function shortenAddress(address: string): string {
 function App() {
   const [tonConnectUI] = useTonConnectUI()
   const { tokens, loading, error, loadTokens, reset, toggleToken, toggleAll, removeSelected } = useWalletData()
+  const [showReferralStats, setShowReferralStats] = useState(false)
 
   const wallet = tonConnectUI.wallet?.account?.address || null
+
+  // При загрузке страницы проверяем реф-ссылку
+  useEffect(() => {
+    const refCode = getReferralCodeFromUrl()
+    if (refCode) {
+      console.log('Referral code detected:', refCode)
+      saveReferrer(refCode)
+      // Увеличиваем счётчик рефералов (пока локально)
+      incrementReferralCount(refCode)
+    }
+  }, [])
 
   // Когда кошелёк подключается или отключается
   useEffect(() => {
@@ -27,13 +50,20 @@ function App() {
 
   // Подключить кошелёк
   const handleConnect = async () => {
+    if (tonConnectUI.connected) {
+      await tonConnectUI.disconnect()
+    }
     await tonConnectUI.connectWallet()
   }
 
   // Отключить кошелёк
-  const handleDisconnect = async () => {
-    await tonConnectUI.disconnect()
+const handleDisconnect = async () => {
+  await tonConnectUI.disconnect()
+  // Если в Telegram — закрываем Mini App после отключения
+  if (isTelegramEnv()) {
+    setTimeout(() => closeTelegramApp(), 500)
   }
+}
 
   // Количество выбранных токенов
   const selectedCount = tokens.filter(t => t.selected).length
@@ -42,12 +72,27 @@ function App() {
   const totalFrozen = tokens
     .filter(t => t.selected)
     .reduce((sum, t) => sum + parseFloat(t.frozen), 0)
-    .toFixed(4)
+
+  // Расчёт комиссии
+  const gasCost = 0.05 // Примерная стоимость газа (можно будет уточнить)
+  const feeCalc = calculateServiceFee(totalFrozen, gasCost)
+  
+  // Проверяем есть ли реферер
+  const referrer = getReferrer()
+  const referralCalc = referrer ? calculateReferralBonus(feeCalc.serviceFee, 20) : null
 
   // Обработка нажатия «Очистить»
-  // (на следующем этапе добавим реальную транзакцию сжигания)
   const handleBurn = async () => {
-    // Пока просто убираем из списка как эмуляция
+    // Здесь будет реальная транзакция сжигания
+    // Пока просто эмулируем и начисляем рефералу
+    
+    if (referralCalc) {
+      // Начисляем реферальный бонус
+      addReferralEarnings(referrer!, referralCalc.referralBonus)
+      console.log(`Referral bonus credited: ${referralCalc.referralBonus} TON to ${referrer}`)
+    }
+    
+    // Убираем выбранные токены из списка (как эмуляция успешного сжигания)
     removeSelected()
   }
 
@@ -121,13 +166,29 @@ function App() {
             <div className="wallet-dot"></div>
             <span className="wallet-address">{shortenAddress(wallet)}</span>
           </div>
-          <button className="disconnect-btn" onClick={handleDisconnect}>Отключить</button>
+          <div style={{ display: 'flex', gap: '8px' }}>
+            <button 
+              className="disconnect-btn" 
+              onClick={() => setShowReferralStats(true)}
+              style={{ marginRight: '8px' }}
+            >
+              💰 Статистика
+            </button>
+            <button className="disconnect-btn" onClick={handleDisconnect}>Отключить</button>
+          </div>
         </div>
         <div className="empty-state">
           <span className="empty-icon">✨</span>
           <p className="empty-title">Кошелёк чист!</p>
           <p className="empty-desc">В твоём кошельке нет мусорных токенов. Заходи снова после того как появятся новые.</p>
         </div>
+        
+        {showReferralStats && (
+          <ReferralStats 
+            walletAddress={wallet} 
+            onClose={() => setShowReferralStats(false)} 
+          />
+        )}
       </div>
     )
   }
@@ -140,7 +201,16 @@ function App() {
           <div className="wallet-dot"></div>
           <span className="wallet-address">{shortenAddress(wallet)}</span>
         </div>
-        <button className="disconnect-btn" onClick={handleDisconnect}>Отключить</button>
+        <div style={{ display: 'flex', gap: '8px' }}>
+          <button 
+            className="disconnect-btn" 
+            onClick={() => setShowReferralStats(true)}
+            style={{ marginRight: '8px' }}
+          >
+            💰 Статистика
+          </button>
+          <button className="disconnect-btn" onClick={handleDisconnect}>Отключить</button>
+        </div>
       </div>
 
       <div className="stats-bar">
@@ -149,7 +219,7 @@ function App() {
           <div className="stat-label">Мусорных токенов</div>
         </div>
         <div className="stat-card">
-          <div className="stat-value green">{tokens.reduce((s, t) => s + parseFloat(t.frozen), 0).toFixed(4)}</div>
+          <div className="stat-value green">{totalFrozen.toFixed(4)}</div>
           <div className="stat-label">TON заморожено</div>
         </div>
       </div>
@@ -193,15 +263,65 @@ function App() {
         ))}
       </div>
 
+      {/* Блок с расчётом комиссии */}
+      {selectedCount > 0 && (
+        <div style={{
+          background: '#111827',
+          border: '1px solid #1e293b',
+          borderRadius: '12px',
+          padding: '16px',
+          marginBottom: '12px',
+          fontSize: '13px',
+          color: '#94a3b8',
+        }}>
+          <div style={{ marginBottom: '8px', display: 'flex', justifyContent: 'space-between' }}>
+            <span>Заморожено всего:</span>
+            <span style={{ color: '#fff', fontWeight: 600 }}>{feeCalc.grossProfit.toFixed(4)} TON</span>
+          </div>
+          <div style={{ marginBottom: '8px', display: 'flex', justifyContent: 'space-between' }}>
+            <span>Газ на транзакции:</span>
+            <span style={{ color: '#ef4444' }}>−{gasCost.toFixed(4)} TON</span>
+          </div>
+          <div style={{ marginBottom: '8px', display: 'flex', justifyContent: 'space-between' }}>
+            <span>Комиссия сервиса (10%):</span>
+            <span style={{ color: '#ef4444' }}>−{feeCalc.serviceFee.toFixed(4)} TON</span>
+          </div>
+          {referralCalc && (
+            <div style={{ marginBottom: '8px', display: 'flex', justifyContent: 'space-between' }}>
+              <span>Бонус реферу (20%):</span>
+              <span style={{ color: '#22c55e' }}>+{referralCalc.referralBonus.toFixed(4)} TON</span>
+            </div>
+          )}
+          <div style={{
+            borderTop: '1px solid #1e293b',
+            marginTop: '8px',
+            paddingTop: '8px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            fontSize: '15px',
+          }}>
+            <span style={{ fontWeight: 600 }}>Ты получишь:</span>
+            <span style={{ color: '#22c55e', fontWeight: 700 }}>{feeCalc.userReceives.toFixed(4)} TON</span>
+          </div>
+        </div>
+      )}
+
       <div className="burn-section">
         <button
           className="burn-btn"
           onClick={handleBurn}
           disabled={selectedCount === 0}
         >
-          🔥 Очистить {selectedCount} токенов · забрать {totalFrozen} TON
+          🔥 Очистить {selectedCount} токенов
         </button>
       </div>
+      
+      {showReferralStats && (
+        <ReferralStats 
+          walletAddress={wallet} 
+          onClose={() => setShowReferralStats(false)} 
+        />
+      )}
     </div>
   )
 }
